@@ -88,45 +88,64 @@ export function generateTestData(document,tableId,{count=1000,start=1,includeIde
   return {text,rows,columns,warnings};
 }
 
-export function favoriteSql(document,tableId) {
-  const t=document.tables.find(t=>t.id===tableId);if(!t?.columns.length)throw Error('컬럼이 있는 테이블을 선택하세요.');
-  const dialect=document.dialect,q=n=>quoteName(n,dialect),name=tableSqlName(t,q),cols=t.columns.map(c=>q(c.name)).join(', '),pk=t.columns.filter(c=>c.pk),nonKeys=t.columns.filter(c=>!c.pk&&!c.ai),write=t.columns.filter(c=>!c.ai);
-  const val=c=>valueSql(c,sampleValue(c,1),dialect),where=pk.length?pk.map(c=>`${q(c.name)} = ${val(c)}`).join(' AND '):'1 = 0 /* PK가 없습니다. 조건을 지정하세요. */';
-  const order=pk.length?pk:t.columns.filter(c=>!['CLOB','TEXT','BLOB','DBCLOB','XML'].includes(typeInfo(c).base)).slice(0,1);
-  const sort=order.length?' ORDER BY '+order.map(c=>q(c.name)+' DESC').join(', '):'';
-  const limit=(n,offset=0)=>dialect==='db2'?` OFFSET ${offset} ROWS FETCH NEXT ${n} ROWS ONLY`:` LIMIT ${n}${offset?' OFFSET '+offset:''}`;
-  const snippets=[];const add=(id,title,text)=>snippets.push({id,title,text});
-  const backup=tableSqlName({...t,name:t.name+'_backup'},q);
-  add('backup','테이블 복사 / 백업',`-- 데이터 백업 (키·인덱스·IDENTITY 속성은 복사되지 않습니다)\nCREATE TABLE ${backup} ${dialect==='db2'?`AS (SELECT * FROM ${name}) WITH DATA`:`AS SELECT * FROM ${name}`};\n\n-- 백업에서 데이터 복사 (자동증가 컬럼 제외)\n${write.length?`INSERT INTO ${name} (${write.map(c=>q(c.name)).join(', ')})\nSELECT ${write.map(c=>q(c.name)).join(', ')} FROM ${backup};`:'-- 자동증가 컬럼만 있어 복사할 일반 컬럼이 없습니다.'}`);
-  add('select','기본 SELECT',`-- 행 수\nSELECT COUNT(*) AS row_count FROM ${name};\n\n-- 조건 조회\nSELECT ${cols} FROM ${name} WHERE ${where};\n\n-- 역순 조회\nSELECT ${cols} FROM ${name}${sort};\n\n-- 100건 조회\nSELECT ${cols} FROM ${name}${sort}${limit(100)};`);
-  add('paging','페이징 조회',`-- 첫 페이지: 10건, 다음 페이지는 OFFSET 10\nSELECT ${cols} FROM ${name}${sort}${limit(10)};`);
-  const joins=[];
-  for(const r of document.relations.filter(r=>r.source===t.id||r.target===t.id)) {
-    const other=document.tables.find(v=>v.id===(r.source===t.id?r.target:r.source));if(!other)continue;
-    const own=t.columns.find(c=>c.id===(r.source===t.id?r.sourceColumn:r.targetColumn)),remote=other.columns.find(c=>c.id===(r.source===t.id?r.targetColumn:r.sourceColumn));if(!own||!remote)continue;
-    const select=[...t.columns.map(c=>`a.${q(c.name)} AS ${q('a_'+c.name)}`),...other.columns.map(c=>`b.${q(c.name)} AS ${q('b_'+c.name)}`)].join(', ');
-    for(const kind of ['INNER JOIN','LEFT OUTER JOIN'])joins.push(`-- ${other.name.replaceAll('\n',' ')} ${kind}\nSELECT ${select}\nFROM ${name} a ${kind} ${tableSqlName(other,q)} b\nON a.${q(own.name)} = b.${q(remote.name)}${limit(100)};`);
-    if(r.source===t.id){
-      joins.push(`-- 부모별 자식 행 수\nSELECT a.*, b.row_count\nFROM ${name} a LEFT JOIN (SELECT ${q(remote.name)}, COUNT(*) AS row_count FROM ${tableSqlName(other,q)} GROUP BY ${q(remote.name)}) b\nON a.${q(own.name)} = b.${q(remote.name)};`);
-      const childPk=other.columns.filter(c=>c.pk);if(childPk.length)joins.push(`-- 부모별 마지막 자식 행 (PK 역순)\nSELECT a.*, b.* FROM ${name} a\nLEFT JOIN (SELECT x.*, ROW_NUMBER() OVER (PARTITION BY ${q(remote.name)} ORDER BY ${childPk.map(c=>q(c.name)+' DESC').join(', ')}) AS row_num FROM ${tableSqlName(other,q)} x) b\nON a.${q(own.name)} = b.${q(remote.name)} AND b.row_num = 1;`);
-    }
+export function favoriteSql(document, tableId) {
+  const table = document.tables.find(t => t.id === tableId);
+  if (!table?.columns.length) throw Error('컬럼이 있는 테이블을 선택하세요.');
+
+  const dialect = document.dialect;
+  const quote = name => quoteName(name, dialect);
+  const name = tableSqlName(table, quote);
+  const columns = table.columns.map(c => quote(c.name));
+  const keys = table.columns.filter(c => c.pk);
+  const order = keys.length ? '\nORDER BY ' + keys.map(c => quote(c.name)).join(', ') : '';
+  const limit = dialect === 'db2' ? 'FETCH FIRST 100 ROWS ONLY' : 'LIMIT 100';
+  const item = (id, title, text) => ({id, title, text});
+  const template = sql => [
+    '-- 템플릿: ?를 실제 값으로 바꾸거나 바인딩한 뒤 주석을 해제하세요.',
+    ...sql.split('\n').map(line => line ? '-- ' + line : ''),
+  ].join('\n');
+
+  const select = `SELECT ${columns.join(', ')}\nFROM ${name}${order}\n${limit};\n\nSELECT COUNT(*) AS ROW_COUNT\nFROM ${name};`;
+
+  const joins = [];
+  for (const relation of document.relations) {
+    const outgoing = relation.source === table.id;
+    if (!outgoing && relation.target !== table.id) continue;
+    const other = document.tables.find(t => t.id === (outgoing ? relation.target : relation.source));
+    const ownColumn = table.columns.find(c => c.id === (outgoing ? relation.sourceColumn : relation.targetColumn));
+    const otherColumn = other?.columns.find(c => c.id === (outgoing ? relation.targetColumn : relation.sourceColumn));
+    if (!ownColumn || !otherColumn) continue;
+    joins.push(`SELECT a.*, b.${quote(otherColumn.name)} AS JOIN_KEY\nFROM ${name} a\nJOIN ${tableSqlName(other, quote)} b\n  ON a.${quote(ownColumn.name)} = b.${quote(otherColumn.name)}\n${limit};`);
   }
-  add('join','JOIN 조회',joins.join('\n\n')||'-- 연결된 테이블 관계가 없습니다. ERD 관계를 추가하면 JOIN 예시가 생성됩니다.');
-  const date=t.columns.find(c=>['DATE','DATETIME','TIMESTAMP'].includes(typeInfo(c).base)),text=t.columns.find(c=>['CHAR','VARCHAR','NCHAR','NVARCHAR','GRAPHIC','VARGRAPHIC'].includes(typeInfo(c).base)),num=t.columns.find(c=>numberTypes.includes(typeInfo(c).base)&&!c.pk);
-  const analysis=[];
-  if(text){analysis.push(`SELECT DISTINCT ${q(text.name)} FROM ${name};`);const concat=s=>dialect==='mysql'?`CONCAT(${q(text.name)}, ${quoteText(s)})`:`${q(text.name)} || ${quoteText(s)}`;analysis.push(`SELECT CASE WHEN ${q(text.name)} = 'A' THEN ${concat('_A')} ELSE ${concat('_OTHER')} END AS label FROM ${name};`);}
-  if(text&&num)analysis.push(`SELECT ${q(text.name)}, AVG(${q(num.name)}) AS average_value FROM ${name}\nGROUP BY ${q(text.name)} HAVING AVG(${q(num.name)}) > 50;`);
-  if(date){const day=dialect==='postgres'?`CAST(${q(date.name)} AS DATE)`:`DATE(${q(date.name)})`;analysis.push(`SELECT ${cols} FROM ${name}\nWHERE ${q(date.name)} >= '2020-01-01' AND ${q(date.name)} < '2021-01-01';`,`SELECT ${day} AS stat_date, COUNT(*) AS row_count FROM ${name}\nGROUP BY ${day} ORDER BY stat_date DESC;`);}
-  add('analysis','DISTINCT / CASE / GROUP BY / 날짜 통계',analysis.join('\n\n')||'-- 문자열·숫자·날짜 컬럼을 추가하면 해당 예시가 생성됩니다.');
-  const row=Object.fromEntries(write.map(c=>[c.id,sampleValue(c,1)]));
-  let insert=insertSql(document,t,write,[row]);if(dialect==='db2'&&t.columns.some(c=>c.ai))insert+='\nVALUES IDENTITY_VAL_LOCAL();';if(dialect==='sqlite'&&t.columns.some(c=>c.ai))insert+='\nSELECT last_insert_rowid();';if(dialect==='mysql'&&t.columns.some(c=>c.ai))insert+='\nSELECT LAST_INSERT_ID();';
-  add('insert','INSERT / 자동증가 값 조회',insert);
-  add('update','UPDATE / DELETE',`${nonKeys.length?`UPDATE ${name}\nSET ${nonKeys.map(c=>`${q(c.name)} = ${val(c)}`).join(', ')}\nWHERE ${where};`:'-- 변경할 일반 컬럼이 없습니다.'}\n\nDELETE FROM ${name} WHERE ${where};`+(date?`\n\n-- 하루 이전 데이터 삭제\nDELETE FROM ${name} WHERE ${q(date.name)} < ${dialect==='db2'?'CURRENT TIMESTAMP - 1 DAY':dialect==='postgres'?"CURRENT_TIMESTAMP - INTERVAL '1 day'":dialect==='mysql'?'DATE_SUB(NOW(), INTERVAL 1 DAY)':"datetime('now', '-1 day')"};`:''));
-  let upsert='-- PK가 없습니다. UPSERT를 생성하려면 PK를 지정하세요.';
-  if(pk.length){
-    if(dialect==='db2')upsert=`MERGE INTO ${name} AS t\nUSING (VALUES (${t.columns.map(c=>`CAST(${val(c)} AS ${sqlType(c.type,dialect)})`).join(', ')})) AS s (${cols})\nON ${pk.map(c=>`t.${q(c.name)} = s.${q(c.name)}`).join(' AND ')}\n${nonKeys.length?'WHEN MATCHED THEN UPDATE SET '+nonKeys.map(c=>`${q(c.name)} = s.${q(c.name)}`).join(', ')+'\n':''}WHEN NOT MATCHED THEN INSERT (${cols})\nVALUES (${t.columns.map(c=>'s.'+q(c.name)).join(', ')});`;
-    else {const allrow=Object.fromEntries(t.columns.map(c=>[c.id,sampleValue(c,1)]));const base=insertSql(document,t,t.columns,[allrow]).replace(/;$/,'');upsert=base+(dialect==='mysql'?`\nON DUPLICATE KEY UPDATE ${nonKeys.length?nonKeys.map(c=>`${q(c.name)} = VALUES(${q(c.name)})`).join(', '):`${q(pk[0].name)} = ${q(pk[0].name)}`};`:`\nON CONFLICT (${pk.map(c=>q(c.name)).join(', ')}) ${nonKeys.length?'DO UPDATE SET '+nonKeys.map(c=>`${q(c.name)} = excluded.${q(c.name)}`).join(', '):'DO NOTHING'};`);}
-  }
-  add('upsert',dialect==='db2'?'MERGE · 없으면 INSERT / 있으면 UPDATE':'UPSERT · 없으면 INSERT / 있으면 UPDATE',upsert);
-  return snippets;
+
+  const group = table.columns.find(c => !c.pk && [
+    ...integerTypes, 'DECIMAL', 'NUMERIC', 'CHAR', 'VARCHAR', 'NCHAR', 'NVARCHAR',
+    'GRAPHIC', 'VARGRAPHIC', 'DATE', 'TIME', 'TIMESTAMP',
+  ].includes(typeInfo(c).base));
+  const groupBy = group ? `SELECT ${quote(group.name)}, COUNT(*) AS ROW_COUNT\nFROM ${name}\nGROUP BY ${quote(group.name)}\n${limit};`
+    : '-- GROUP BY에 사용할 일반 숫자·문자·날짜 컬럼이 없습니다.';
+
+  const insertable = table.columns.filter(c => !c.ai);
+  const required = insertable.filter(c => c.pk || (!c.nullable && !c.default?.trim()));
+  const insertColumns = required.length ? required : insertable.slice(0, 1);
+  const insert = insertColumns.length
+    ? `INSERT INTO ${name} (${insertColumns.map(c => quote(c.name)).join(', ')})\nVALUES (${insertColumns.map(() => '?').join(', ')});`
+    : dialect === 'db2' ? `INSERT INTO ${name} (${columns[0]}) VALUES (DEFAULT);`
+    : dialect === 'mysql' ? `INSERT INTO ${name} () VALUES ();`
+    : `INSERT INTO ${name} DEFAULT VALUES;`;
+
+  const writable = table.columns.find(c => !c.pk && !c.ai);
+  const where = keys.map(c => `${quote(c.name)} = ?`).join(' AND ');
+  const changes = keys.length ? template([
+    writable ? `UPDATE ${name}\nSET ${quote(writable.name)} = ?\nWHERE ${where};` : '',
+    `DELETE FROM ${name}\nWHERE ${where};`,
+  ].filter(Boolean).join('\n\n')) : '-- PK가 없어 UPDATE / DELETE 예시를 만들지 않았습니다.';
+
+  return [
+    item('select', '기본 SELECT', select),
+    item('join', 'JOIN 조회', joins.join('\n\n') || '-- 유효한 ERD 관계가 없어 JOIN 예시를 만들지 않았습니다.'),
+    item('analysis', 'GROUP BY', groupBy),
+    item('insert', 'INSERT 템플릿', template(insert)),
+    item('update', 'UPDATE / DELETE 템플릿', changes),
+  ];
 }

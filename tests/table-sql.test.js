@@ -32,25 +32,40 @@ test('SQLite default-only inserts and DEFAULT strategies execute correctly',()=>
   const c=column('value','값','INTEGER');c.default='42';c.nullable=false;t.columns.push(c);
   const db2=new DatabaseSync(':memory:');try{db2.exec(sql(d).text);db2.exec(generateTestData(d,t.id,{count:1,rules:{[c.id]:{mode:'default'}}}).text);assert.equal(db2.prepare('SELECT value FROM table_1').get().value,42);}finally{db2.close();}
 });
-test('SQL examples cover DB2 backups, paging, relational joins, identity and MERGE',()=>{
-  const d=demo(),t=d.tables[1],before=structuredClone(d),items=favoriteSql(d,t.id);
-  assert.equal(items.length,8);assert.match(items.find(i=>i.id==='backup').text,/AS \(SELECT \* FROM "blog_post"\) WITH DATA/);
-  assert.match(items.find(i=>i.id==='paging').text,/OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY/);
-  assert.match(items.find(i=>i.id==='join').text,/INNER JOIN "blog_author"/);assert.match(items.find(i=>i.id==='join').text,/ROW_NUMBER\(\)/);
-  assert.match(items.find(i=>i.id==='insert').text,/IDENTITY_VAL_LOCAL/);assert.match(items.find(i=>i.id==='upsert').text,/MERGE INTO "blog_post"/);
-  assert.match(items.find(i=>i.id==='upsert').text,/WHEN MATCHED THEN UPDATE/);assert.match(items.find(i=>i.id==='upsert').text,/WHEN NOT MATCHED THEN INSERT/);
-  assert.doesNotMatch(items.map(i=>i.text).join('\n'),/LIMIT |ON DUPLICATE/);assert.deepEqual(d,before);
+test('favorite SQL takes DB2 physical names from the definition without type-specific sample expressions',()=>{
+  const d=demo(),t=d.tables[1];t.schema='APP';d.tables[0].schema='REFERENCE';
+  t.columns.push(column('CUSTOM_VALUE','사용자 정의 값','APP.CUSTOM_TYPE'));
+  const before=structuredClone(d),items=favoriteSql(d,t.id);
+  assert.deepEqual(items.map(i=>i.id),['select','join','analysis','insert','update']);
+  assert.match(items[0].text,/FROM "APP"\."blog_post"\nORDER BY "post_id"\nFETCH FIRST 100 ROWS ONLY/);
+  assert.match(items[0].text,/"CUSTOM_VALUE"/);
+  assert.match(items[1].text,/JOIN "REFERENCE"\."blog_author" b\n  ON a\."author_id" = b\."author_id"/);
+  assert.doesNotMatch(items.map(i=>i.text).join('\n'),/\b(?:MERGE|CAST|OFFSET|CREATE TABLE|IDENTITY_VAL_LOCAL)\b/);
+  assert.deepEqual(d,before);
 });
-test('SQLite SQL examples execute including backup, paging, joins, update and upsert',()=>{
-  const d=demo('sqlite'),db=new DatabaseSync(':memory:');try{db.exec(sql(d).text);db.exec("INSERT INTO blog_author(display_name) VALUES ('author')");
-    for(const item of favoriteSql(d,d.tables[1].id))assert.doesNotThrow(()=>db.exec(item.text),item.title);
+test('SQLite favorite SQL runs as copied without changing data',()=>{
+  const d=demo('sqlite'),db=new DatabaseSync(':memory:');try {
+    db.exec(sql(d).text);
+    db.exec("INSERT INTO blog_author(display_name) VALUES ('author'); INSERT INTO blog_post(author_id,post_title) VALUES (1,'post');");
+    const items=favoriteSql(d,d.tables[1].id);
+    for(const item of items)assert.doesNotThrow(()=>db.exec(item.text),item.title);
+    const basic=items[0].text.split(';')[0];
+    assert.equal(db.prepare(basic).get().post_title,'post');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM blog_post').get().n,1);
-  }finally{db.close();}
+  } finally { db.close(); }
 });
-test('keyless tables get guarded mutation examples and composite MERGE matches every key',()=>{
-  const d=demo();assert.match(favoriteSql(d,d.tables[3].id).find(i=>i.id==='upsert').text,/t\."post_id" = s\."post_id" AND t\."category_id" = s\."category_id"/);
-  d.tables[0].columns[0].pk=false;const items=favoriteSql(d,d.tables[0].id);assert.match(items.find(i=>i.id==='update').text,/WHERE 1 = 0/);assert.match(items.find(i=>i.id==='upsert').text,/PK가 없습니다/);
+test('write templates omit identity and optional insert columns and guard every composite key',()=>{
+  const d=demo(),t=d.tables[3];
+  t.columns.push(column('memo','메모','VARCHAR(20)'));
+  const items=favoriteSql(d,t.id);
+  const example=id=>items.find(i=>i.id===id).text;
+  assert.match(example('insert'),/-- INSERT INTO "blog_post_to_category" \("post_id", "category_id"\)\n-- VALUES \(\?, \?\);/);
+  assert.match(example('update'),/-- WHERE "post_id" = \? AND "category_id" = \?;/);
+  assert.doesNotMatch(favoriteSql(d,d.tables[1].id).find(i=>i.id==='insert').text,/"post_id"/);
+  t.columns.forEach(c=>{c.pk=false;});
+  assert.match(favoriteSql(d,t.id).find(i=>i.id==='update').text,/PK가 없어/);
 });
+
 test('Excel sample template roundtrips data and rejects formulas, invalid types and missing required columns',async()=>{
   const d=demo('sqlite'),t=d.tables[0],buffer=await testDataTemplate(d,t.id),wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);
   const sheet=wb.getWorksheet('Test Data');assert.equal(sheet.getCell('A1').value,'display_name');assert.equal(sheet.views[0].ySplit,3);

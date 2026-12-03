@@ -21,7 +21,7 @@ test('DB2 import is atomic, preserves schemas and produces qualified DDL, test i
   const a=parseDb2Ddl(source),d=blank(),before=structuredClone(d),plan=planDb2Import(d,a,choices(a));assert.deepEqual(d,before);validate(plan.document);
   assert.equal(plan.added,2);assert.equal(plan.document.relations.length,1);const [p,c]=plan.document.tables;assert.ok(c.position.x>p.position.x);
   const out=sql(plan.document);assert.deepEqual(out.errors,[]);assert.match(out.text,/CREATE TABLE "APP"\."CUSTOMER"/);assert.match(out.text,/GENERATED ALWAYS AS IDENTITY \(START WITH 10 INCREMENT BY 2\)/);assert.match(out.text,/REFERENCES "APP"\."CUSTOMER"/);
-  assert.match(generateTestData(plan.document,p.id,{count:1}).text,/INSERT INTO "APP"\."CUSTOMER"/);assert.match(favoriteSql(plan.document,p.id)[0].text,/"APP"\."CUSTOMER_backup"/);assert.match(generateSqlXml(plan.document,p.id).text,/FROM "APP"\."CUSTOMER"/);
+  assert.match(generateTestData(plan.document,p.id,{count:1}).text,/INSERT INTO "APP"\."CUSTOMER"/);assert.match(favoriteSql(plan.document,p.id).find(item=>item.id==='select').text,/FROM "APP"\."CUSTOMER"/);assert.match(generateSqlXml(plan.document,p.id).text,/FROM "APP"\."CUSTOMER"/);
   const roundtrip=parseDb2Ddl(out.text);assert.equal(roundtrip.tables.length,2);assert.ok(roundtrip.tables.every(t=>t.valid));assert.equal(roundtrip.tables[1].foreignKeys.length,1);
 });
 test('single table selection resolves references to existing tables and supports conflict skip/update/rename',()=>{

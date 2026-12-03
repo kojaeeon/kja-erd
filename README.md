@@ -25,7 +25,7 @@ npm test       # 테스트
 - **SQL 메모**: 메모 선택 후 테두리·모서리 드래그로 크기 조절, SQL 구문 강조·줄 번호·들여쓰기, 헤더 복사 아이콘으로 SQL 전체 복사. 크기와 내용은 자동 저장됩니다.
 - **프로젝트 관리**: 자동 저장, 최근 30개 저장 이력 복원, 복사·휴지통·복원, JSON 가져오기·내보내기.
 - **사전 관리**: 프로젝트·공용 단어/용어/타입 사전, 자동완성, 연결 컬럼 동기화.
-- **SQL**: DB2(기본)·SQLite·MySQL·PostgreSQL DDL 출력, DB2 DDL 분석 및 SQLite 메타데이터 가져오기, 테이블별 SQL 예시.
+- **SQL**: DB2(기본)·SQLite·MySQL·PostgreSQL DDL 출력, DB2 DDL 분석 및 SQLite 메타데이터 가져오기, 테이블별 SQL 예시. **즐겨쓰는 SQL 예시**는 정의서의 물리 스키마명, 테이블명, 컬럼, PK와 ERD 관계를 기준으로 기본 SELECT·JOIN·GROUP BY를 출력합니다. INSERT·UPDATE·DELETE는 값 입력이 필요한 주석 템플릿으로 제공합니다.
 - **코드·데이터 생성**: Java VO, MyBatis Mapper XML, 테스트 INSERT SQL, XLSX → INSERT 변환.
 - **테이블 OUT**: 테이블 메뉴 **OUT…**의 SQL·VO·MD·Excel·SQL XML 탭에서 해당 테이블을 출력합니다. 탭을 이동해도 편집 내용과 옵션을 유지합니다. SQL XML 탭은 resultMap XML·resultMap 없는 쿼리 XML·순수 SQL 출력을 선택하며 SELECT 논리명 주석을 지원합니다. 순수 SQL의 `:필드명` 변수는 실행 환경에 맞춰 바인딩합니다. SQL은 테이블·컬럼 논리명을 `/* 논리명 */` 주석으로, VO는 논리명을 Javadoc으로 출력합니다.
 - **Markdown 정의서**: 상단 **MD OUT → 헤더 컬럼 설정**에서 논리명·컬럼명·카멜케이스·타입·PK/FK·NULL·기본값·설명 등의 출력 항목을 프로젝트에 저장하고, **전체 OUT**으로 모든 테이블을 내보냅니다. 개별 테이블은 **OUT… → MD**에서 표 미리보기·MD 소스·복사·`.md` 다운로드를 사용합니다.
